@@ -132,6 +132,13 @@ export default function (pi: ExtensionAPI) {
 		async execute(_toolCallId, params, _onUpdate, _ctx, signal) {
 			const { url, mode, headers } = params;
 
+			// pi's signal may not be a native AbortSignal — relay via a real one
+			const ac = new AbortController();
+			if (signal) {
+				signal.addEventListener("abort", () => ac.abort(signal.reason), { once: true });
+				if (signal.aborted) ac.abort(signal.reason);
+			}
+
 			let response: Response;
 			try {
 				response = await fetch(url, {
@@ -141,7 +148,7 @@ export default function (pi: ExtensionAPI) {
 						...headers,
 					},
 					redirect: "follow",
-					signal,
+					signal: ac.signal,
 				});
 			} catch (err: any) {
 				return {
