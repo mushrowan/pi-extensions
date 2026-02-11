@@ -13,6 +13,7 @@
 - `git add` new files before building (nix only sees tracked files)
 - extensions are packaged as single-file derivations via `pkgs.runCommand`
 - each package's `.name` attr becomes the filename under `~/.pi/agent/extensions/`
+- extensions are deployed via home-manager, don't manually copy builds to `~/.pi/`
 
 ## project structure
 - `extensions/<name>/index.ts` — extension source files
