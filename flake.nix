@@ -30,6 +30,9 @@
           pi-notify = pkgs.runCommand "pi-notify.ts" {} ''
             cp ${./extensions/pi-notify/index.ts} $out
           '';
+          pi-web-fetch = pkgs.runCommand "pi-web-fetch.ts" {} ''
+            cp ${./extensions/pi-web-fetch/index.ts} $out
+          '';
         };
       };
     };

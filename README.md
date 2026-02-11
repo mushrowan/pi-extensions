@@ -6,6 +6,7 @@ extensions for [pi](https://github.com/badlogic/pi-mono) coding agent, packaged 
 
 - **pi-idle-timer** — cache TTL countdown bar in the status line
 - **pi-notify** — desktop notifications and sounds via notify-send/pw-play
+- **pi-web-fetch** — `web_fetch` tool for fetching URLs with optional HTML stripping
 
 ## usage
 
