@@ -129,7 +129,7 @@ export default function (pi: ExtensionAPI) {
 			`${DEFAULT_MAX_LINES} lines or ${formatSize(DEFAULT_MAX_BYTES)}.`,
 		parameters: FetchParams,
 
-		async execute(_toolCallId, params, _onUpdate, _ctx, signal) {
+		async execute(_toolCallId, params, signal, _onUpdate, _ctx) {
 			const { url, mode, headers } = params;
 
 			// pi's signal may not be a native AbortSignal — relay via a real one
