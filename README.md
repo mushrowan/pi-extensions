@@ -4,9 +4,10 @@ extensions for [pi](https://github.com/badlogic/pi-mono) coding agent, packaged 
 
 ## extensions
 
-- **pi-idle-timer** — cache TTL countdown bar in the status line
-- **pi-notify** — desktop notifications and sounds via notify-send/pw-play
-- **pi-web-fetch** — `web_fetch` tool for fetching URLs with optional HTML stripping
+- **idle-timer** — cache TTL countdown bar in the status line
+- **notify** — desktop notifications and sounds via notify-send/pw-play
+- **plan-mode** — read-only exploration mode with plan tracking
+- **web-fetch** — `web_fetch` tool for fetching URLs with optional HTML stripping
 
 ## usage
 
@@ -19,11 +20,11 @@ inputs.pi-extensions = {
 };
 ```
 
-add the notify config module to home-manager (if using pi-notify):
+add the notify config module to home-manager (if using notify):
 
 ```nix
 home-manager.sharedModules = [
-  pi-extensions.homeManagerModules.pi-notify
+  pi-extensions.homeManagerModules.notify
 ];
 ```
 
@@ -32,13 +33,13 @@ then in your pi config:
 ```nix
 programs.pi = {
   extensionPackages = [
-    pi-extensions.packages.${pkgs.system}.pi-idle-timer
-    pi-extensions.packages.${pkgs.system}.pi-notify
+    pi-extensions.packages.${pkgs.system}.idle-timer
+    pi-extensions.packages.${pkgs.system}.notify
   ];
 };
 
-# optional: configure pi-notify sounds
-programs.pi-notify = {
+# optional: configure notify sounds
+programs.pi-extensions-notify = {
   enable = true;
   sounds = {
     agentEnd = "${pkgs.yaru-theme}/share/sounds/Yaru/stereo/complete.oga";

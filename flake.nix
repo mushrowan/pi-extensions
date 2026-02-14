@@ -19,7 +19,7 @@
       ];
 
       flake.homeManagerModules = {
-        pi-notify = import ./modules/pi-notify.nix;
+        notify = import ./modules/notify.nix;
       };
 
       perSystem = {pkgs, ...}: let
@@ -35,10 +35,10 @@
         '';
       in {
         packages = {
-          pi-idle-timer = mkExt "pi-idle-timer";
-          pi-notify = mkExt "pi-notify";
-          pi-plan-mode = mkExtDir "pi-plan-mode";
-          pi-web-fetch = mkExt "pi-web-fetch";
+          idle-timer = mkExt "idle-timer";
+          notify = mkExt "notify";
+          plan-mode = mkExtDir "plan-mode";
+          web-fetch = mkExt "web-fetch";
         };
       };
     };

@@ -1,5 +1,5 @@
 /**
- * pi-web-fetch: lets the LLM fetch web pages and APIs
+ * web-fetch: lets the LLM fetch web pages and APIs
  *
  * registers a `web_fetch` tool that fetches a URL and returns the text
  * content. supports optional HTML stripping to extract just the readable
@@ -143,7 +143,7 @@ export default function (pi: ExtensionAPI) {
 			try {
 				response = await fetch(url, {
 					headers: {
-						"user-agent": "pi-web-fetch/1.0",
+						"user-agent": "web-fetch/1.0",
 						accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
 						...headers,
 					},

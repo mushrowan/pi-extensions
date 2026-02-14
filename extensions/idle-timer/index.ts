@@ -1,5 +1,5 @@
 /**
- * pi-idle-timer: shows a cache TTL countdown bar in the status line
+ * idle-timer: shows a cache TTL countdown bar in the status line
  *
  * displays time since last LLM activity as a progress bar. goes up to
  * 5 minutes which is roughly how long anthropic's prompt cache lives.
