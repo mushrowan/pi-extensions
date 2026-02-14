@@ -6,10 +6,10 @@
   pkgs,
   ...
 }: let
-  cfg = config.programs.pi-extensions-notify;
+  cfg = config.programs.pi.notify;
   jsonFormat = pkgs.formats.json {};
 in {
-  options.programs.pi-extensions-notify = {
+  options.programs.pi.notify = {
     enable = lib.mkEnableOption "notify extension config (desktop notifications and sounds)";
 
     enableNotifications = lib.mkOption {
