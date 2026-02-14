@@ -22,17 +22,23 @@
         pi-notify = import ./modules/pi-notify.nix;
       };
 
-      perSystem = {pkgs, ...}: {
+      perSystem = {pkgs, ...}: let
+        # single-file extension: name ends in .ts, copied as one file
+        mkExt = name: pkgs.runCommand "${name}.ts" {} ''
+          cp ${./extensions/${name}/index.ts} $out
+        '';
+
+        # directory extension: name has no .ts suffix, copied as a dir
+        # pi discovers these via extensions/*/index.ts
+        mkExtDir = name: pkgs.runCommand name {} ''
+          cp -r ${./extensions/${name}} $out
+        '';
+      in {
         packages = {
-          pi-idle-timer = pkgs.runCommand "pi-idle-timer.ts" {} ''
-            cp ${./extensions/pi-idle-timer/index.ts} $out
-          '';
-          pi-notify = pkgs.runCommand "pi-notify.ts" {} ''
-            cp ${./extensions/pi-notify/index.ts} $out
-          '';
-          pi-web-fetch = pkgs.runCommand "pi-web-fetch.ts" {} ''
-            cp ${./extensions/pi-web-fetch/index.ts} $out
-          '';
+          pi-idle-timer = mkExt "pi-idle-timer";
+          pi-notify = mkExt "pi-notify";
+          pi-plan-mode = mkExtDir "pi-plan-mode";
+          pi-web-fetch = mkExt "pi-web-fetch";
         };
       };
     };
