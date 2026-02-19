@@ -19,8 +19,24 @@
       ];
 
       flake.homeManagerModules = {
-        notify = import ./modules/notify.nix;
-        web-search = import ./modules/web-search.nix;
+        notify = {
+          pkgs,
+          lib,
+          ...
+        }: {
+          imports = [./modules/notify.nix];
+          config.programs.pi.notify.package =
+            lib.mkDefault inputs.self.packages.${pkgs.system}.notify;
+        };
+        web-search = {
+          pkgs,
+          lib,
+          ...
+        }: {
+          imports = [./modules/web-search.nix];
+          config.programs.pi.web-search.package =
+            lib.mkDefault inputs.self.packages.${pkgs.system}.web-search;
+        };
       };
 
       perSystem = {pkgs, ...}: let

@@ -1,5 +1,5 @@
-# home-manager module for web-search extension config
-# generates ~/.pi/agent/web-search.json
+# home-manager module for web-search extension
+# generates ~/.pi/agent/web-search.json and adds the extension package
 #
 # api keys end up in the nix store in plaintext - for secrets,
 # prefer env vars (BRAVE_SEARCH_API_KEY, GOOGLE_SEARCH_API_KEY, etc)
@@ -27,7 +27,12 @@
   };
 in {
   options.programs.pi.web-search = {
-    enable = lib.mkEnableOption "web-search extension config";
+    enable = lib.mkEnableOption "web-search extension";
+
+    package = lib.mkOption {
+      type = lib.types.package;
+      description = "web-search extension package";
+    };
 
     searxng.baseUrl = lib.mkOption {
       type = lib.types.nullOr lib.types.str;
@@ -57,8 +62,10 @@ in {
     };
   };
 
-  config = lib.mkIf (cfg.enable && configJson != {}) {
-    home.file.".pi/agent/web-search.json" = {
+  config = lib.mkIf cfg.enable {
+    programs.pi.extensionPackages = [cfg.package];
+
+    home.file.".pi/agent/web-search.json" = lib.mkIf (configJson != {}) {
       source = jsonFormat.generate "web-search.json" configJson;
     };
   };

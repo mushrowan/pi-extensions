@@ -1,5 +1,5 @@
-# home-manager module for notify extension config
-# generates ~/.pi/agent/notify.json
+# home-manager module for notify extension
+# generates ~/.pi/agent/notify.json and adds the extension package
 {
   config,
   lib,
@@ -10,7 +10,12 @@
   jsonFormat = pkgs.formats.json {};
 in {
   options.programs.pi.notify = {
-    enable = lib.mkEnableOption "notify extension config (desktop notifications and sounds)";
+    enable = lib.mkEnableOption "notify extension (desktop notifications and sounds)";
+
+    package = lib.mkOption {
+      type = lib.types.package;
+      description = "notify extension package";
+    };
 
     enableNotifications = lib.mkOption {
       type = lib.types.bool;
@@ -55,6 +60,8 @@ in {
   };
 
   config = lib.mkIf cfg.enable {
+    programs.pi.extensionPackages = [cfg.package];
+
     home.file.".pi/agent/notify.json" = {
       source = jsonFormat.generate "notify.json" {
         notify = cfg.enableNotifications;
