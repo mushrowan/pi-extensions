@@ -1,10 +1,11 @@
 /**
  * web-search: search the web from pi
  *
- * backends: searxng (instance url), brave (api key),
- * google programmable search (api key + cx)
+ * backends: searxng (works out of the box via public instances),
+ * brave (api key), google programmable search (api key + cx)
  *
- * configure via ~/.pi/agent/web-search.json or env vars:
+ * searxng uses public instances by default with fallback.
+ * override via ~/.pi/agent/web-search.json or env vars:
  *   SEARXNG_BASE_URL, BRAVE_SEARCH_API_KEY,
  *   GOOGLE_SEARCH_API_KEY, GOOGLE_SEARCH_CX
  */
@@ -25,8 +26,16 @@ import { join } from "node:path";
 
 // ── config ───────────────────────────────────────────────────────────────────
 
+// public searxng instances with json api enabled, ordered by quality
+// sourced from https://searx.space/ - these can change, override with your own
+const PUBLIC_SEARXNG = [
+	"https://searx.party",
+	"https://searxng.canine.tools",
+	"https://s.mble.dk",
+];
+
 interface Config {
-	searxng?: { baseUrl: string };
+	searxng: { baseUrls: string[] };
 	brave?: { apiKey: string };
 	google?: { apiKey: string; cx: string };
 }
@@ -41,10 +50,11 @@ function loadConfig(): Config {
 		} catch {}
 	}
 
-	const config: Config = {};
+	const config: Config = { searxng: { baseUrls: [...PUBLIC_SEARXNG] } };
 
+	// custom instance goes first
 	const searxngUrl = process.env.SEARXNG_BASE_URL || file.searxng?.baseUrl;
-	if (searxngUrl) config.searxng = { baseUrl: searxngUrl.replace(/\/$/, "") };
+	if (searxngUrl) config.searxng.baseUrls.unshift(searxngUrl.replace(/\/$/, ""));
 
 	const braveKey = process.env.BRAVE_SEARCH_API_KEY || file.brave?.apiKey;
 	if (braveKey) config.brave = { apiKey: braveKey };
@@ -91,7 +101,7 @@ interface SearxngResult {
 	engine: string;
 }
 
-async function searchSearxng(
+async function searchSearxngInstance(
 	baseUrl: string,
 	query: string,
 	dateRange?: DateRange,
@@ -104,18 +114,13 @@ async function searchSearxng(
 	});
 	if (dateRange) params.set("time_range", dateRange);
 
-	let response: Response;
-	try {
-		response = await fetch(`${baseUrl}/search?${params}`, {
-			headers: { accept: "application/json" },
-			signal,
-		});
-	} catch (err: any) {
-		return { results: [], error: `searxng: ${err.message}` };
-	}
+	const response = await fetch(`${baseUrl}/search?${params}`, {
+		headers: { accept: "application/json" },
+		signal,
+	});
 
 	if (!response.ok) {
-		return { results: [], error: `searxng HTTP ${response.status}` };
+		throw new Error(`HTTP ${response.status}`);
 	}
 
 	const data = await response.json();
@@ -126,6 +131,26 @@ async function searchSearxng(
 			snippet: r.content ?? "",
 		})),
 	};
+}
+
+// tries instances in order, returns first success
+async function searchSearxng(
+	baseUrls: string[],
+	query: string,
+	dateRange?: DateRange,
+	signal?: AbortSignal,
+): Promise<{ results: SearchResult[]; error?: string }> {
+	const errors: string[] = [];
+
+	for (const baseUrl of baseUrls) {
+		try {
+			return await searchSearxngInstance(baseUrl, query, dateRange, signal);
+		} catch (err: any) {
+			errors.push(`${baseUrl}: ${err.message}`);
+		}
+	}
+
+	return { results: [], error: `all searxng instances failed:\n${errors.join("\n")}` };
 }
 
 // ── brave ────────────────────────────────────────────────────────────────────
@@ -255,15 +280,11 @@ function formatResults(results: SearchResult[]): string {
 export default function (pi: ExtensionAPI) {
 	const config = loadConfig();
 
-	const available: string[] = [];
-	if (config.searxng) available.push("searxng");
+	const available: string[] = ["searxng"];
 	if (config.brave) available.push("brave");
 	if (config.google) available.push("google");
 
-	const engineNote =
-		available.length > 0
-			? `configured engines: ${available.join(", ")}`
-			: "no engines configured yet! set up at least one: SEARXNG_BASE_URL, BRAVE_SEARCH_API_KEY, or GOOGLE_SEARCH_API_KEY + GOOGLE_SEARCH_CX (config file: ~/.pi/agent/web-search.json)";
+	const engineNote = `available engines: ${available.join(", ")}`;
 
 	pi.registerTool({
 		name: "web_search",
@@ -273,7 +294,8 @@ export default function (pi: ExtensionAPI) {
 			`Query operators: site:example.com restricts to a domain, filetype:pdf filters by type, ` +
 			`"exact phrase" for exact matches, -word to exclude terms, intitle: and inurl: for targeted searches. ` +
 			`Use dateRange to restrict results to recent content. ` +
-			`SearXNG is a meta engine aggregating Google/Bing/DuckDuckGo (self-hosted or public instance). ` +
+			`SearXNG works out of the box via public instances (or set your own via SEARXNG_BASE_URL). ` +
+			`It is a meta engine aggregating Google/Bing/DuckDuckGo. ` +
 			`Brave has its own independent index (free tier: 2000 queries/month). ` +
 			`Google PSE uses Google's official Custom Search API.`,
 		parameters: Type.Object({
@@ -300,14 +322,7 @@ export default function (pi: ExtensionAPI) {
 
 			switch (engine) {
 				case "searxng":
-					if (!config.searxng) {
-						return {
-							content: [{ type: "text", text: "searxng not configured. set SEARXNG_BASE_URL or add searxng.baseUrl to ~/.pi/agent/web-search.json" }],
-							details: { query, engine, resultCount: 0, dateRange } as SearchDetails,
-							isError: true,
-						};
-					}
-					result = await searchSearxng(config.searxng.baseUrl, query, dateRange, sig);
+					result = await searchSearxng(config.searxng.baseUrls, query, dateRange, sig);
 					break;
 				case "brave":
 					if (!config.brave) {
