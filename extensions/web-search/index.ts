@@ -1,8 +1,8 @@
 /**
  * web-search: search the web from pi
  *
- * multiple backends: duckduckgo (no config), searxng (instance url),
- * brave (api key), google programmable search (api key + cx)
+ * backends: searxng (instance url), brave (api key),
+ * google programmable search (api key + cx)
  *
  * configure via ~/.pi/agent/web-search.json or env vars:
  *   SEARXNG_BASE_URL, BRAVE_SEARCH_API_KEY,
@@ -22,11 +22,6 @@ import { Type } from "@sinclair/typebox";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import {
-	SafeSearchType,
-	SearchTimeType,
-	search as ddgSearch,
-} from "duck-duck-scrape";
 
 // ── config ───────────────────────────────────────────────────────────────────
 
@@ -76,7 +71,7 @@ interface SearchDetails {
 	dateRange?: string;
 }
 
-type Engine = "duckduckgo" | "searxng" | "brave" | "google";
+type Engine = "searxng" | "brave" | "google";
 type DateRange = "day" | "week" | "month" | "year";
 
 function relaySignal(signal?: AbortSignal): AbortSignal | undefined {
@@ -85,39 +80,6 @@ function relaySignal(signal?: AbortSignal): AbortSignal | undefined {
 	signal.addEventListener("abort", () => ac.abort(signal.reason), { once: true });
 	if (signal.aborted) ac.abort(signal.reason);
 	return ac.signal;
-}
-
-// ── duckduckgo (via duck-duck-scrape) ────────────────────────────────────────
-
-const DDG_TIME: Record<DateRange, SearchTimeType> = {
-	day: SearchTimeType.DAY,
-	week: SearchTimeType.WEEK,
-	month: SearchTimeType.MONTH,
-	year: SearchTimeType.YEAR,
-};
-
-async function searchDuckDuckGo(
-	query: string,
-	dateRange?: DateRange,
-): Promise<{ results: SearchResult[]; error?: string }> {
-	try {
-		const res = await ddgSearch(query, {
-			safeSearch: SafeSearchType.MODERATE,
-			time: dateRange ? DDG_TIME[dateRange] : undefined,
-		});
-
-		if (res.noResults) return { results: [] };
-
-		return {
-			results: res.results.map((r) => ({
-				title: r.title.replace(/<\/?b>/g, ""),
-				url: r.url,
-				snippet: r.description.replace(/<\/?b>/g, ""),
-			})),
-		};
-	} catch (err: any) {
-		return { results: [], error: `duckduckgo: ${err.message}` };
-	}
 }
 
 // ── searxng ──────────────────────────────────────────────────────────────────
@@ -293,15 +255,15 @@ function formatResults(results: SearchResult[]): string {
 export default function (pi: ExtensionAPI) {
 	const config = loadConfig();
 
-	const available: string[] = ["duckduckgo"];
+	const available: string[] = [];
 	if (config.searxng) available.push("searxng");
 	if (config.brave) available.push("brave");
 	if (config.google) available.push("google");
 
 	const engineNote =
-		available.length > 1
-			? `available engines: ${available.join(", ")}`
-			: "duckduckgo available by default. configure searxng/brave/google via ~/.pi/agent/web-search.json or env vars";
+		available.length > 0
+			? `configured engines: ${available.join(", ")}`
+			: "no engines configured yet! set up at least one: SEARXNG_BASE_URL, BRAVE_SEARCH_API_KEY, or GOOGLE_SEARCH_API_KEY + GOOGLE_SEARCH_CX (config file: ~/.pi/agent/web-search.json)";
 
 	pi.registerTool({
 		name: "web_search",
@@ -311,15 +273,16 @@ export default function (pi: ExtensionAPI) {
 			`Query operators: site:example.com restricts to a domain, filetype:pdf filters by type, ` +
 			`"exact phrase" for exact matches, -word to exclude terms, intitle: and inurl: for targeted searches. ` +
 			`Use dateRange to restrict results to recent content. ` +
-			`DuckDuckGo works without config. SearXNG is a meta engine aggregating Google/Bing/DDG. ` +
-			`Brave has its own independent index. Google PSE uses Google's official API.`,
+			`SearXNG is a meta engine aggregating Google/Bing/DuckDuckGo (self-hosted or public instance). ` +
+			`Brave has its own independent index (free tier: 2000 queries/month). ` +
+			`Google PSE uses Google's official Custom Search API.`,
 		parameters: Type.Object({
 			query: Type.String({
 				description:
 					'search query. supports operators: site:example.com, filetype:pdf, "exact phrase", -exclude, intitle:word, inurl:word',
 			}),
 			engine: StringEnum(
-				["duckduckgo", "searxng", "brave", "google"] as const,
+				["searxng", "brave", "google"] as const,
 				{ description: `search engine to use. ${engineNote}` },
 			),
 			dateRange: Type.Optional(
@@ -336,9 +299,6 @@ export default function (pi: ExtensionAPI) {
 			let result: { results: SearchResult[]; error?: string };
 
 			switch (engine) {
-				case "duckduckgo":
-					result = await searchDuckDuckGo(query, dateRange);
-					break;
 				case "searxng":
 					if (!config.searxng) {
 						return {
@@ -352,7 +312,7 @@ export default function (pi: ExtensionAPI) {
 				case "brave":
 					if (!config.brave) {
 						return {
-							content: [{ type: "text", text: "brave not configured. set BRAVE_SEARCH_API_KEY or add brave.apiKey to ~/.pi/agent/web-search.json" }],
+							content: [{ type: "text", text: "brave not configured. set BRAVE_SEARCH_API_KEY or add brave.apiKey to ~/.pi/agent/web-search.json. free tier: 2000 queries/month at https://brave.com/search/api/" }],
 							details: { query, engine, resultCount: 0, dateRange } as SearchDetails,
 							isError: true,
 						};

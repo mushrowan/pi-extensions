@@ -51,28 +51,13 @@
           cp -r ${./extensions/${name}} $out
         '';
 
-        # directory extension with npm dependencies
-        mkExtNpm = name: hash:
-          pkgs.buildNpmPackage {
-            pname = name;
-            version = "0.1.0";
-            src = ./extensions/${name};
-            npmDepsHash = hash;
-            dontNpmBuild = true;
-            installPhase = ''
-              runHook preInstall
-              mkdir -p $out
-              cp -r . $out/
-              runHook postInstall
-            '';
-          };
       in {
         packages = {
           idle-timer = mkExt "idle-timer";
           notify = mkExt "notify";
           plan-mode = mkExtDir "plan-mode";
           web-fetch = mkExt "web-fetch";
-          web-search = mkExtNpm "web-search" "sha256-XafvTcMOXZlYVBJn1aluEZ+2WQiL3FCV50k6vh2f+tE=";
+          web-search = mkExt "web-search";
         };
       };
     };
