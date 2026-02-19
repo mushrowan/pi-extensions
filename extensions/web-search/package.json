@@ -1,0 +1,12 @@
+{
+  "name": "pi-ext-web-search",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "pi": {
+    "extensions": ["./index.ts"]
+  },
+  "dependencies": {
+    "duck-duck-scrape": "^2.2.7"
+  }
+}

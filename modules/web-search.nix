@@ -1,0 +1,65 @@
+# home-manager module for web-search extension config
+# generates ~/.pi/agent/web-search.json
+#
+# api keys end up in the nix store in plaintext - for secrets,
+# prefer env vars (BRAVE_SEARCH_API_KEY, GOOGLE_SEARCH_API_KEY, etc)
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}: let
+  cfg = config.programs.pi.web-search;
+  jsonFormat = pkgs.formats.json {};
+
+  configJson = lib.filterAttrs (_: v: v != {}) {
+    searxng = lib.optionalAttrs (cfg.searxng.baseUrl != null) {
+      baseUrl = cfg.searxng.baseUrl;
+    };
+    brave = lib.optionalAttrs (cfg.brave.apiKey != null) {
+      apiKey = cfg.brave.apiKey;
+    };
+    google = lib.optionalAttrs
+      (cfg.google.apiKey != null && cfg.google.cx != null) {
+        apiKey = cfg.google.apiKey;
+        cx = cfg.google.cx;
+      };
+  };
+in {
+  options.programs.pi.web-search = {
+    enable = lib.mkEnableOption "web-search extension config";
+
+    searxng.baseUrl = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      description = "SearXNG instance base URL";
+      example = "https://search.example.com";
+    };
+
+    brave.apiKey = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      description = "Brave Search API key (free tier: 2000 queries/month)";
+    };
+
+    google = {
+      apiKey = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = null;
+        description = "Google Programmable Search Engine API key";
+      };
+
+      cx = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = null;
+        description = "Google Programmable Search Engine ID (cx)";
+      };
+    };
+  };
+
+  config = lib.mkIf (cfg.enable && configJson != {}) {
+    home.file.".pi/agent/web-search.json" = {
+      source = jsonFormat.generate "web-search.json" configJson;
+    };
+  };
+}
