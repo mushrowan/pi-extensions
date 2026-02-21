@@ -1,9 +1,9 @@
 /**
- * web-fetch: lets the LLM fetch web pages and APIs
+ * web-fetch: fetch web pages, APIs, and images
  *
- * registers a `web_fetch` tool that fetches a URL and returns the text
- * content. supports optional HTML stripping to extract just the readable
- * text, which massively cuts down on token usage for web pages.
+ * supports markdown (via turndown), text, and raw HTML output.
+ * markdown mode preserves document structure while being token-efficient.
+ * images are returned as base64 attachments.
  *
  * output is truncated to the standard pi limits (2000 lines / 50KB).
  */
@@ -21,16 +21,39 @@ import { Type } from "@sinclair/typebox";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import TurndownService from "turndown";
 
-// ── html stripping ──────────────────────────────────────────────────────────
+// ── constants ────────────────────────────────────────────────────────────────
 
-/** tags whose entire content should be removed, not just the tags */
+const MAX_RESPONSE_SIZE = 5 * 1024 * 1024; // 5MB
+const DEFAULT_TIMEOUT = 30_000;
+const MAX_TIMEOUT = 120_000;
+
+const CHROME_UA =
+	"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
+	"(KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36";
+
+// ── html → markdown ─────────────────────────────────────────────────────────
+
+function htmlToMarkdown(html: string): string {
+	const td = new TurndownService({
+		headingStyle: "atx",
+		hr: "---",
+		bulletListMarker: "-",
+		codeBlockStyle: "fenced",
+		emDelimiter: "*",
+	});
+	td.remove(["script", "style", "meta", "link", "nav", "footer", "header", "noscript"]);
+	return td.turndown(html);
+}
+
+// ── html → plain text ────────────────────────────────────────────────────────
+
 const REMOVE_WITH_CONTENT = new Set([
 	"script", "style", "svg", "noscript", "iframe", "object", "embed",
 	"head", "nav", "footer", "header",
 ]);
 
-/** block-level tags that should produce a newline when stripped */
 const BLOCK_TAGS = new Set([
 	"p", "div", "section", "article", "main", "aside",
 	"h1", "h2", "h3", "h4", "h5", "h6",
@@ -38,58 +61,58 @@ const BLOCK_TAGS = new Set([
 	"br", "hr",
 ]);
 
-/** common HTML entities */
 const ENTITIES: Record<string, string> = {
 	"&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": '"',
-	"&apos;": "'", "&nbsp;": " ", "&ndash;": "–", "&mdash;": "—",
-	"&laquo;": "«", "&raquo;": "»", "&copy;": "©", "&reg;": "®",
-	"&trade;": "™", "&hellip;": "…",
+	"&apos;": "'", "&nbsp;": " ", "&ndash;": "\u2013", "&mdash;": "\u2014",
+	"&laquo;": "\u00AB", "&raquo;": "\u00BB", "&copy;": "\u00A9",
+	"&reg;": "\u00AE", "&trade;": "\u2122", "&hellip;": "\u2026",
 };
 
 function decodeEntities(text: string): string {
-	return text
-		.replace(/&(?:#(\d+)|#x([0-9a-fA-F]+)|(\w+));/g, (match, dec, hex, named) => {
+	return text.replace(
+		/&(?:#(\d+)|#x([0-9a-fA-F]+)|(\w+));/g,
+		(match, dec, hex, named) => {
 			if (dec) return String.fromCodePoint(Number(dec));
 			if (hex) return String.fromCodePoint(parseInt(hex, 16));
 			if (named) return ENTITIES[`&${named};`] ?? match;
 			return match;
-		});
+		},
+	);
 }
 
 function stripHtml(html: string): string {
 	let text = html;
-
-	// remove comments
 	text = text.replace(/<!--[\s\S]*?-->/g, "");
-
-	// remove tags whose content is useless
 	for (const tag of REMOVE_WITH_CONTENT) {
-		const re = new RegExp(`<${tag}[\\s>][\\s\\S]*?</${tag}>`, "gi");
-		text = text.replace(re, "");
-		// self-closing variants
+		text = text.replace(new RegExp(`<${tag}[\\s>][\\s\\S]*?</${tag}>`, "gi"), "");
 		text = text.replace(new RegExp(`<${tag}[^>]*/?>`, "gi"), "");
 	}
-
-	// replace block tags with newlines
 	for (const tag of BLOCK_TAGS) {
 		text = text.replace(new RegExp(`</?${tag}[^>]*>`, "gi"), "\n");
 	}
-
-	// strip remaining tags
 	text = text.replace(/<[^>]+>/g, "");
-
-	// decode entities
 	text = decodeEntities(text);
-
-	// collapse whitespace: trim each line, collapse blank lines
-	text = text
+	return text
 		.split("\n")
 		.map((l) => l.replace(/[ \t]+/g, " ").trim())
 		.join("\n")
 		.replace(/\n{3,}/g, "\n\n")
 		.trim();
+}
 
-	return text;
+// ── accept headers per format ────────────────────────────────────────────────
+
+function acceptHeader(format: string): string {
+	switch (format) {
+		case "markdown":
+			return "text/markdown;q=1.0, text/x-markdown;q=0.9, text/plain;q=0.8, text/html;q=0.7, */*;q=0.1";
+		case "text":
+			return "text/plain;q=1.0, text/markdown;q=0.9, text/html;q=0.8, */*;q=0.1";
+		case "html":
+			return "text/html;q=1.0, application/xhtml+xml;q=0.9, text/plain;q=0.8, */*;q=0.1";
+		default:
+			return "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8";
+	}
 }
 
 // ── tool ─────────────────────────────────────────────────────────────────────
@@ -99,18 +122,21 @@ interface FetchDetails {
 	status: number;
 	contentType: string;
 	bytesFetched: number;
-	stripped: boolean;
+	format: string;
 	fullOutputPath?: string;
 }
 
 const FetchParams = Type.Object({
 	url: Type.String({ description: "URL to fetch" }),
-	mode: StringEnum(["auto", "raw", "stripped"] as const, {
+	format: StringEnum(["markdown", "text", "html"] as const, {
 		description:
-			"auto (default): strip HTML if content-type is text/html, return raw otherwise. " +
-			"raw: always return the full response body. " +
-			"stripped: always strip HTML tags and extract text content",
+			"markdown (default): convert HTML to markdown, preserving structure. " +
+			"text: strip all tags and return plain text. " +
+			"html: return raw HTML unchanged",
 	}),
+	timeout: Type.Optional(
+		Type.Number({ description: "timeout in seconds (default 30, max 120)" }),
+	),
 	headers: Type.Optional(
 		Type.Record(Type.String(), Type.String(), {
 			description: "optional HTTP headers as key-value pairs",
@@ -123,67 +149,136 @@ export default function (pi: ExtensionAPI) {
 		name: "web_fetch",
 		label: "Fetch",
 		description:
-			`Fetch a URL and return its text content. Useful for reading web pages, API responses, ` +
-			`documentation, etc. For HTML pages, use mode "auto" or "stripped" to extract readable ` +
-			`text (removes scripts, styles, nav, and HTML tags). Output is truncated to ` +
-			`${DEFAULT_MAX_LINES} lines or ${formatSize(DEFAULT_MAX_BYTES)}.`,
+			`Fetch a URL and return its content. Supports web pages, APIs, docs, and images. ` +
+			`For HTML pages, "markdown" format (default) converts to readable markdown preserving ` +
+			`headings, links, lists, and code blocks. "text" strips all tags. "html" returns raw HTML. ` +
+			`Images are returned as attachments. ` +
+			`Output is truncated to ${DEFAULT_MAX_LINES} lines or ${formatSize(DEFAULT_MAX_BYTES)}.`,
 		parameters: FetchParams,
 
 		async execute(_toolCallId, params, signal, _onUpdate, _ctx) {
-			const { url, mode, headers } = params;
+			const url = params.url;
+			const format = params.format ?? "markdown";
+			const timeout = Math.min((params.timeout ?? 30) * 1000, MAX_TIMEOUT);
 
-			// pi's signal may not be a native AbortSignal — relay via a real one
-			const ac = new AbortController();
-			if (signal) {
-				signal.addEventListener("abort", () => ac.abort(signal.reason), { once: true });
-				if (signal.aborted) ac.abort(signal.reason);
-			}
-
-			let response: Response;
-			try {
-				response = await fetch(url, {
-					headers: {
-						"user-agent": "web-fetch/1.0",
-						accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-						...headers,
-					},
-					redirect: "follow",
-					signal: ac.signal,
-				});
-			} catch (err: any) {
+			if (!url.startsWith("http://") && !url.startsWith("https://")) {
 				return {
-					content: [{ type: "text", text: `fetch failed: ${err.message}` }],
+					content: [{ type: "text", text: "URL must start with http:// or https://" }],
 					details: {} as FetchDetails,
 					isError: true,
 				};
 			}
 
+			// relay pi's signal
+			const ac = new AbortController();
+			const timer = setTimeout(() => ac.abort("timeout"), timeout);
+			if (signal) {
+				signal.addEventListener("abort", () => ac.abort(signal.reason), { once: true });
+				if (signal.aborted) ac.abort(signal.reason);
+			}
+
+			const headers: Record<string, string> = {
+				"User-Agent": CHROME_UA,
+				"Accept": acceptHeader(format),
+				"Accept-Language": "en-US,en;q=0.9",
+				...params.headers,
+			};
+
+			let response: Response;
+			try {
+				const initial = await fetch(url, {
+					headers,
+					redirect: "follow",
+					signal: ac.signal,
+				});
+
+				// retry with honest UA if cloudflare blocks us (TLS fingerprint mismatch)
+				response =
+					initial.status === 403 &&
+					initial.headers.get("cf-mitigated") === "challenge"
+						? await fetch(url, {
+								headers: { ...headers, "User-Agent": "web-fetch/1.0" },
+								redirect: "follow",
+								signal: ac.signal,
+							})
+						: initial;
+			} catch (err: any) {
+				clearTimeout(timer);
+				return {
+					content: [{ type: "text", text: `fetch failed: ${err.message}` }],
+					details: {} as FetchDetails,
+					isError: true,
+				};
+			} finally {
+				clearTimeout(timer);
+			}
+
 			const contentType = response.headers.get("content-type") ?? "";
-			const body = await response.text();
-			const isHtml = contentType.includes("text/html") || contentType.includes("xhtml");
+			const mime = contentType.split(";")[0]?.trim().toLowerCase() ?? "";
 
-			const shouldStrip =
-				mode === "stripped" || (mode === "auto" && isHtml);
+			// check size before reading body
+			const contentLength = response.headers.get("content-length");
+			if (contentLength && parseInt(contentLength) > MAX_RESPONSE_SIZE) {
+				return {
+					content: [{ type: "text", text: `response too large (${formatSize(parseInt(contentLength))}, limit ${formatSize(MAX_RESPONSE_SIZE)})` }],
+					details: { url, status: response.status, contentType, bytesFetched: 0, format } as FetchDetails,
+					isError: true,
+				};
+			}
 
-			let output = shouldStrip ? stripHtml(body) : body;
+			const buf = await response.arrayBuffer();
+			if (buf.byteLength > MAX_RESPONSE_SIZE) {
+				return {
+					content: [{ type: "text", text: `response too large (${formatSize(buf.byteLength)}, limit ${formatSize(MAX_RESPONSE_SIZE)})` }],
+					details: { url, status: response.status, contentType, bytesFetched: buf.byteLength, format } as FetchDetails,
+					isError: true,
+				};
+			}
 
+			const title = `${url} (${contentType})`;
 			const details: FetchDetails = {
 				url,
 				status: response.status,
 				contentType,
-				bytesFetched: body.length,
-				stripped: shouldStrip,
+				bytesFetched: buf.byteLength,
+				format,
 			};
 
-			if (!response.ok) {
+			// images → base64 attachment
+			if (mime.startsWith("image/") && mime !== "image/svg+xml") {
+				const b64 = Buffer.from(buf).toString("base64");
 				return {
-					content: [{
-						type: "text",
-						text: `HTTP ${response.status} ${response.statusText}\n\n${output}`,
+					content: [{ type: "text", text: "image fetched successfully" }],
+					details,
+					attachments: [{
+						type: "file" as const,
+						mime,
+						url: `data:${mime};base64,${b64}`,
 					}],
+				};
+			}
+
+			if (!response.ok) {
+				const body = new TextDecoder().decode(buf);
+				return {
+					content: [{ type: "text", text: `HTTP ${response.status} ${response.statusText}\n\n${body}` }],
 					details,
 					isError: true,
 				};
+			}
+
+			const body = new TextDecoder().decode(buf);
+			const isHtml = contentType.includes("text/html") || contentType.includes("xhtml");
+
+			let output: string;
+			if (format === "html") {
+				output = body;
+			} else if (format === "markdown" && isHtml) {
+				output = htmlToMarkdown(body);
+			} else if (format === "text" && isHtml) {
+				output = stripHtml(body);
+			} else {
+				output = body;
 			}
 
 			// truncate
@@ -193,14 +288,13 @@ export default function (pi: ExtensionAPI) {
 			});
 
 			let resultText = truncation.content;
-
 			if (truncation.truncated) {
 				const tempDir = mkdtempSync(join(tmpdir(), "pi-fetch-"));
 				const tempFile = join(tempDir, "output.txt");
 				writeFileSync(tempFile, output);
 				details.fullOutputPath = tempFile;
 
-				resultText += `\n\n[Output truncated: showing ${truncation.outputLines} of ` +
+				resultText += `\n\n[Output truncated: ${truncation.outputLines} of ` +
 					`${truncation.totalLines} lines (${formatSize(truncation.outputBytes)} of ` +
 					`${formatSize(truncation.totalBytes)}). Full output: ${tempFile}]`;
 			}
@@ -214,48 +308,37 @@ export default function (pi: ExtensionAPI) {
 		renderCall(args, theme) {
 			let text = theme.fg("toolTitle", theme.bold("fetch "));
 			text += theme.fg("accent", args.url);
-			if (args.mode && args.mode !== "auto") {
-				text += theme.fg("dim", ` (${args.mode})`);
+			if (args.format && args.format !== "markdown") {
+				text += theme.fg("dim", ` (${args.format})`);
 			}
 			return new Text(text, 0, 0);
 		},
 
 		renderResult(result, { expanded, isPartial }, theme) {
-			if (isPartial) {
-				return new Text(theme.fg("warning", "fetching…"), 0, 0);
-			}
+			if (isPartial) return new Text(theme.fg("warning", "fetching\u2026"), 0, 0);
 
 			const details = result.details as FetchDetails | undefined;
 			if (!details) {
-				const content = result.content[0];
-				return new Text(
-					content?.type === "text" ? content.text : theme.fg("dim", "no content"),
-					0, 0,
-				);
+				const c = result.content[0];
+				return new Text(c?.type === "text" ? c.text : theme.fg("dim", "no content"), 0, 0);
 			}
-
-			let text = "";
 
 			if (result.isError) {
-				text += theme.fg("error", `HTTP ${details.status}`);
-			} else {
-				text += theme.fg("success", `${details.status}`);
-				text += theme.fg("dim", ` ${details.contentType.split(";")[0]}`);
-				text += theme.fg("dim", ` ${formatSize(details.bytesFetched)}`);
-				if (details.stripped) text += theme.fg("dim", " stripped");
-				if (details.fullOutputPath) text += theme.fg("warning", " (truncated)");
+				return new Text(theme.fg("error", `HTTP ${details.status}`), 0, 0);
 			}
 
+			let text = theme.fg("success", `${details.status}`);
+			text += theme.fg("dim", ` ${details.contentType.split(";")[0]}`);
+			text += theme.fg("dim", ` ${formatSize(details.bytesFetched)}`);
+			if (details.format !== "html") text += theme.fg("dim", ` ${details.format}`);
+			if (details.fullOutputPath) text += theme.fg("warning", " (truncated)");
+
 			if (expanded) {
-				const content = result.content[0];
-				if (content?.type === "text") {
-					const lines = content.text.split("\n").slice(0, 30);
-					for (const line of lines) {
-						text += `\n${theme.fg("dim", line)}`;
-					}
-					if (content.text.split("\n").length > 30) {
-						text += `\n${theme.fg("muted", "…")}`;
-					}
+				const c = result.content[0];
+				if (c?.type === "text") {
+					const lines = c.text.split("\n").slice(0, 30);
+					for (const line of lines) text += `\n${theme.fg("dim", line)}`;
+					if (c.text.split("\n").length > 30) text += `\n${theme.fg("muted", "\u2026")}`;
 				}
 			}
 

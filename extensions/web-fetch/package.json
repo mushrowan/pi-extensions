@@ -1,0 +1,8 @@
+{
+  "name": "web-fetch",
+  "version": "0.0.0",
+  "private": true,
+  "dependencies": {
+    "turndown": "7.2.0"
+  }
+}

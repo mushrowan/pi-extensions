@@ -41,23 +41,45 @@
 
       perSystem = {pkgs, ...}: let
         # single-file extension: name ends in .ts, copied as one file
-        mkExt = name: pkgs.runCommand "${name}.ts" {} ''
-          cp ${./extensions/${name}/index.ts} $out
-        '';
+        mkExt = name:
+          pkgs.runCommand "${name}.ts" {} ''
+            cp ${./extensions/${name}/index.ts} $out
+          '';
 
         # directory extension: name has no .ts suffix, copied as a dir
-        # pi discovers these via extensions/*/index.ts
-        mkExtDir = name: pkgs.runCommand name {} ''
-          cp -r ${./extensions/${name}} $out
-        '';
+        mkExtDir = name:
+          pkgs.runCommand name {} ''
+            cp -r ${./extensions/${name}} $out
+          '';
 
+        # directory extension with npm deps
+        mkExtNpm = name: attrs:
+          (pkgs.buildNpmPackage ({
+              pname = name;
+              version = "0.0.0";
+              src = ./extensions/${name};
+              dontNpmBuild = true;
+              installPhase = ''
+                mkdir -p $out
+                cp -r . $out/
+              '';
+            }
+            // attrs))
+          .overrideAttrs {inherit name;};
       in {
+        devShells.default = pkgs.mkShell {
+          packages = [pkgs.nodejs];
+        };
+
         packages = {
           idle-timer = mkExt "idle-timer";
           notify = mkExt "notify";
           plan-mode = mkExtDir "plan-mode";
-          web-fetch = mkExt "web-fetch";
+          web-fetch = mkExtNpm "web-fetch" {
+            npmDepsHash = "sha256-83vcauvfEr4KmnqW4Zb/v3YBgPjXeTVqlVxrqJ9pqGI=";
+          };
           web-search = mkExt "web-search";
+          web-codesearch = mkExt "web-codesearch";
         };
       };
     };
