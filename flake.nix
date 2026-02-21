@@ -19,15 +19,6 @@
       ];
 
       flake.homeManagerModules = {
-        knowledge = {
-          pkgs,
-          lib,
-          ...
-        }: {
-          imports = [./modules/knowledge.nix];
-          config.programs.pi.knowledge.package =
-            lib.mkDefault inputs.self.packages.${pkgs.system}.knowledge;
-        };
         notify = {
           pkgs,
           lib,
@@ -84,7 +75,6 @@
           idle-timer = mkExt "idle-timer";
           notify = mkExt "notify";
           plan-mode = mkExtDir "plan-mode";
-          knowledge = mkExt "knowledge";
           web-fetch = mkExtNpm "web-fetch" {
             npmDepsHash = "sha256-83vcauvfEr4KmnqW4Zb/v3YBgPjXeTVqlVxrqJ9pqGI=";
           };
