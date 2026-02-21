@@ -1,8 +1,9 @@
 # home-manager module for web-search extension
 # generates ~/.pi/agent/web-search.json and adds the extension package
 #
-# api keys end up in the nix store in plaintext - for secrets,
-# prefer env vars (BRAVE_SEARCH_API_KEY, GOOGLE_SEARCH_API_KEY, etc)
+# exa works out of the box with no config. other backends need
+# api keys - prefer env vars over nix store for secrets
+# (BRAVE_SEARCH_API_KEY, GOOGLE_SEARCH_API_KEY, etc)
 {
   config,
   lib,
@@ -37,7 +38,7 @@ in {
     searxng.baseUrl = lib.mkOption {
       type = lib.types.nullOr lib.types.str;
       default = null;
-      description = "SearXNG instance base URL";
+      description = "self-hosted SearXNG instance base URL";
       example = "https://search.example.com";
     };
 

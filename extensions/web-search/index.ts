@@ -1,11 +1,10 @@
 /**
  * web-search: search the web from pi
  *
- * backends: searxng (works out of the box via public instances),
- * brave (api key), google programmable search (api key + cx)
+ * backends: exa (default, works out of the box via public MCP endpoint),
+ * searxng (self-hosted), brave (api key), google PSE (api key + cx)
  *
- * searxng uses public instances by default with fallback.
- * override via ~/.pi/agent/web-search.json or env vars:
+ * config via ~/.pi/agent/web-search.json or env vars:
  *   SEARXNG_BASE_URL, BRAVE_SEARCH_API_KEY,
  *   GOOGLE_SEARCH_API_KEY, GOOGLE_SEARCH_CX
  */
@@ -26,16 +25,8 @@ import { join } from "node:path";
 
 // ── config ───────────────────────────────────────────────────────────────────
 
-// public searxng instances with json api enabled, ordered by quality
-// sourced from https://searx.space/ - these can change, override with your own
-const PUBLIC_SEARXNG = [
-	"https://searx.party",
-	"https://searxng.canine.tools",
-	"https://s.mble.dk",
-];
-
 interface Config {
-	searxng: { baseUrls: string[] };
+	searxng?: { baseUrl: string };
 	brave?: { apiKey: string };
 	google?: { apiKey: string; cx: string };
 }
@@ -50,11 +41,10 @@ function loadConfig(): Config {
 		} catch {}
 	}
 
-	const config: Config = { searxng: { baseUrls: [...PUBLIC_SEARXNG] } };
+	const config: Config = {};
 
-	// custom instance goes first
 	const searxngUrl = process.env.SEARXNG_BASE_URL || file.searxng?.baseUrl;
-	if (searxngUrl) config.searxng.baseUrls.unshift(searxngUrl.replace(/\/$/, ""));
+	if (searxngUrl) config.searxng = { baseUrl: searxngUrl.replace(/\/$/, "") };
 
 	const braveKey = process.env.BRAVE_SEARCH_API_KEY || file.brave?.apiKey;
 	if (braveKey) config.brave = { apiKey: braveKey };
@@ -81,7 +71,7 @@ interface SearchDetails {
 	dateRange?: string;
 }
 
-type Engine = "searxng" | "brave" | "google";
+type Engine = "exa" | "searxng" | "brave" | "google";
 type DateRange = "day" | "week" | "month" | "year";
 
 function relaySignal(signal?: AbortSignal): AbortSignal | undefined {
@@ -92,16 +82,69 @@ function relaySignal(signal?: AbortSignal): AbortSignal | undefined {
 	return ac.signal;
 }
 
-// ── searxng ──────────────────────────────────────────────────────────────────
+// ── exa (via public MCP endpoint) ────────────────────────────────────────────
 
-interface SearxngResult {
-	url: string;
-	title: string;
-	content?: string;
-	engine: string;
+const EXA_MCP_URL = "https://mcp.exa.ai/mcp";
+
+interface ExaMcpResponse {
+	jsonrpc: string;
+	result: {
+		content: Array<{ type: string; text: string }>;
+	};
 }
 
-async function searchSearxngInstance(
+async function searchExa(
+	query: string,
+	numResults: number,
+	signal?: AbortSignal,
+): Promise<{ results: string; error?: string }> {
+	const body = {
+		jsonrpc: "2.0",
+		id: 1,
+		method: "tools/call",
+		params: {
+			name: "web_search_exa",
+			arguments: {
+				query,
+				type: "auto",
+				numResults,
+				livecrawl: "fallback",
+			},
+		},
+	};
+
+	const response = await fetch(EXA_MCP_URL, {
+		method: "POST",
+		headers: {
+			"accept": "application/json, text/event-stream",
+			"content-type": "application/json",
+		},
+		body: JSON.stringify(body),
+		signal,
+	});
+
+	if (!response.ok) {
+		const text = await response.text();
+		return { results: "", error: `exa HTTP ${response.status}: ${text.slice(0, 200)}` };
+	}
+
+	const responseText = await response.text();
+
+	// response is SSE format
+	for (const line of responseText.split("\n")) {
+		if (!line.startsWith("data: ")) continue;
+		const data: ExaMcpResponse = JSON.parse(line.substring(6));
+		if (data.result?.content?.length > 0) {
+			return { results: data.result.content[0].text };
+		}
+	}
+
+	return { results: "", error: "no results from exa" };
+}
+
+// ── searxng ──────────────────────────────────────────────────────────────────
+
+async function searchSearxng(
 	baseUrl: string,
 	query: string,
 	dateRange?: DateRange,
@@ -119,13 +162,11 @@ async function searchSearxngInstance(
 		signal,
 	});
 
-	if (!response.ok) {
-		throw new Error(`HTTP ${response.status}`);
-	}
+	if (!response.ok) throw new Error(`HTTP ${response.status}`);
 
 	const data = await response.json();
 	return {
-		results: (data.results as SearxngResult[]).map((r) => ({
+		results: (data.results as any[]).map((r) => ({
 			title: r.title,
 			url: r.url,
 			snippet: r.content ?? "",
@@ -133,40 +174,11 @@ async function searchSearxngInstance(
 	};
 }
 
-// tries instances in order, returns first success
-async function searchSearxng(
-	baseUrls: string[],
-	query: string,
-	dateRange?: DateRange,
-	signal?: AbortSignal,
-): Promise<{ results: SearchResult[]; error?: string }> {
-	const errors: string[] = [];
-
-	for (const baseUrl of baseUrls) {
-		try {
-			return await searchSearxngInstance(baseUrl, query, dateRange, signal);
-		} catch (err: any) {
-			errors.push(`${baseUrl}: ${err.message}`);
-		}
-	}
-
-	return { results: [], error: `all searxng instances failed:\n${errors.join("\n")}` };
-}
-
 // ── brave ────────────────────────────────────────────────────────────────────
 
 const BRAVE_FRESHNESS: Record<DateRange, string> = {
-	day: "pd",
-	week: "pw",
-	month: "pm",
-	year: "py",
+	day: "pd", week: "pw", month: "pm", year: "py",
 };
-
-interface BraveWebResult {
-	title: string;
-	url: string;
-	description?: string;
-}
 
 async function searchBrave(
 	apiKey: string,
@@ -177,21 +189,16 @@ async function searchBrave(
 	const params = new URLSearchParams({ q: query, count: "20" });
 	if (dateRange) params.set("freshness", BRAVE_FRESHNESS[dateRange]);
 
-	let response: Response;
-	try {
-		response = await fetch(
-			`https://api.search.brave.com/res/v1/web/search?${params}`,
-			{
-				headers: {
-					accept: "application/json",
-					"x-subscription-token": apiKey,
-				},
-				signal,
+	const response = await fetch(
+		`https://api.search.brave.com/res/v1/web/search?${params}`,
+		{
+			headers: {
+				accept: "application/json",
+				"x-subscription-token": apiKey,
 			},
-		);
-	} catch (err: any) {
-		return { results: [], error: `brave: ${err.message}` };
-	}
+			signal,
+		},
+	);
 
 	if (!response.ok) {
 		const body = await response.text().catch(() => "");
@@ -200,7 +207,7 @@ async function searchBrave(
 
 	const data = await response.json();
 	return {
-		results: (data.web?.results ?? []).map((r: BraveWebResult) => ({
+		results: (data.web?.results ?? []).map((r: any) => ({
 			title: r.title,
 			url: r.url,
 			snippet: r.description ?? "",
@@ -208,20 +215,11 @@ async function searchBrave(
 	};
 }
 
-// ── google programmable search ───────────────────────────────────────────────
+// ── google PSE ───────────────────────────────────────────────────────────────
 
 const GOOGLE_DATE_RESTRICT: Record<DateRange, string> = {
-	day: "d1",
-	week: "w1",
-	month: "m1",
-	year: "y1",
+	day: "d1", week: "w1", month: "m1", year: "y1",
 };
-
-interface GoogleItem {
-	title: string;
-	link: string;
-	snippet?: string;
-}
 
 async function searchGoogle(
 	apiKey: string,
@@ -233,18 +231,10 @@ async function searchGoogle(
 	const params = new URLSearchParams({ key: apiKey, cx, q: query, num: "10" });
 	if (dateRange) params.set("dateRestrict", GOOGLE_DATE_RESTRICT[dateRange]);
 
-	let response: Response;
-	try {
-		response = await fetch(
-			`https://www.googleapis.com/customsearch/v1?${params}`,
-			{
-				headers: { accept: "application/json" },
-				signal,
-			},
-		);
-	} catch (err: any) {
-		return { results: [], error: `google: ${err.message}` };
-	}
+	const response = await fetch(
+		`https://www.googleapis.com/customsearch/v1?${params}`,
+		{ headers: { accept: "application/json" }, signal },
+	);
 
 	if (!response.ok) {
 		const body = await response.text().catch(() => "");
@@ -253,7 +243,7 @@ async function searchGoogle(
 
 	const data = await response.json();
 	return {
-		results: (data.items ?? []).map((r: GoogleItem) => ({
+		results: (data.items ?? []).map((r: any) => ({
 			title: r.title,
 			url: r.link,
 			snippet: r.snippet ?? "",
@@ -265,7 +255,6 @@ async function searchGoogle(
 
 function formatResults(results: SearchResult[]): string {
 	if (results.length === 0) return "no results found";
-
 	return results
 		.map((r, i) => {
 			let entry = `${i + 1}. ${r.title}\n   ${r.url}`;
@@ -280,11 +269,13 @@ function formatResults(results: SearchResult[]): string {
 export default function (pi: ExtensionAPI) {
 	const config = loadConfig();
 
-	const available: string[] = ["searxng"];
+	const available: Engine[] = ["exa"];
+	if (config.searxng) available.push("searxng");
 	if (config.brave) available.push("brave");
 	if (config.google) available.push("google");
 
 	const engineNote = `available engines: ${available.join(", ")}`;
+	const year = new Date().getFullYear();
 
 	pi.registerTool({
 		name: "web_search",
@@ -293,23 +284,24 @@ export default function (pi: ExtensionAPI) {
 			`Search the web and return a list of results with titles, URLs, and snippets. ${engineNote}. ` +
 			`Query operators: site:example.com restricts to a domain, filetype:pdf filters by type, ` +
 			`"exact phrase" for exact matches, -word to exclude terms, intitle: and inurl: for targeted searches. ` +
-			`Use dateRange to restrict results to recent content. ` +
-			`SearXNG works out of the box via public instances (or set your own via SEARXNG_BASE_URL). ` +
-			`It is a meta engine aggregating Google/Bing/DuckDuckGo. ` +
+			`Use dateRange to restrict results to recent content (not supported by exa). ` +
+			`Exa (default) works out of the box with no config, returns content-rich results via AI search. ` +
+			`SearXNG requires a self-hosted instance (set SEARXNG_BASE_URL). ` +
 			`Brave has its own independent index (free tier: 2000 queries/month). ` +
-			`Google PSE uses Google's official Custom Search API.`,
+			`Google PSE uses Google's official Custom Search API. ` +
+			`The current year is ${year}. Use this year when searching for recent information or current events.`,
 		parameters: Type.Object({
 			query: Type.String({
 				description:
 					'search query. supports operators: site:example.com, filetype:pdf, "exact phrase", -exclude, intitle:word, inurl:word',
 			}),
 			engine: StringEnum(
-				["searxng", "brave", "google"] as const,
+				["exa", "searxng", "brave", "google"] as const,
 				{ description: `search engine to use. ${engineNote}` },
 			),
 			dateRange: Type.Optional(
 				StringEnum(["day", "week", "month", "year"] as const, {
-					description: "restrict results to a time period",
+					description: "restrict results to a time period (not supported by exa)",
 				}),
 			),
 		}),
@@ -318,11 +310,52 @@ export default function (pi: ExtensionAPI) {
 			const { query, engine, dateRange } = params;
 			const sig = relaySignal(signal);
 
+			// exa returns pre-formatted content, not structured results
+			if (engine === "exa") {
+				try {
+					const exa = await searchExa(query, 8, sig);
+					if (exa.error) {
+						return {
+							content: [{ type: "text", text: `search failed: ${exa.error}` }],
+							details: { query, engine, resultCount: 0 } as SearchDetails,
+							isError: true,
+						};
+					}
+
+					const truncation = truncateHead(exa.results, {
+						maxLines: DEFAULT_MAX_LINES,
+						maxBytes: DEFAULT_MAX_BYTES,
+					});
+
+					return {
+						content: [{ type: "text", text: truncation.content }],
+						details: { query, engine, resultCount: -1 } as SearchDetails,
+					};
+				} catch (err: any) {
+					return {
+						content: [{ type: "text", text: `search failed: ${err.message}` }],
+						details: { query, engine, resultCount: 0 } as SearchDetails,
+						isError: true,
+					};
+				}
+			}
+
 			let result: { results: SearchResult[]; error?: string };
 
 			switch (engine) {
 				case "searxng":
-					result = await searchSearxng(config.searxng.baseUrls, query, dateRange, sig);
+					if (!config.searxng) {
+						return {
+							content: [{ type: "text", text: "searxng not configured. set SEARXNG_BASE_URL or add searxng.baseUrl to ~/.pi/agent/web-search.json. requires a self-hosted instance" }],
+							details: { query, engine, resultCount: 0, dateRange } as SearchDetails,
+							isError: true,
+						};
+					}
+					try {
+						result = await searchSearxng(config.searxng.baseUrl, query, dateRange, sig);
+					} catch (err: any) {
+						result = { results: [], error: `searxng: ${err.message}` };
+					}
 					break;
 				case "brave":
 					if (!config.brave) {
@@ -346,15 +379,15 @@ export default function (pi: ExtensionAPI) {
 					break;
 			}
 
-			if (result.error) {
+			if (result!.error) {
 				return {
-					content: [{ type: "text", text: `search failed: ${result.error}` }],
+					content: [{ type: "text", text: `search failed: ${result!.error}` }],
 					details: { query, engine, resultCount: 0, dateRange } as SearchDetails,
 					isError: true,
 				};
 			}
 
-			const text = formatResults(result.results);
+			const text = formatResults(result!.results);
 			const truncation = truncateHead(text, {
 				maxLines: DEFAULT_MAX_LINES,
 				maxBytes: DEFAULT_MAX_BYTES,
@@ -365,7 +398,7 @@ export default function (pi: ExtensionAPI) {
 				details: {
 					query,
 					engine,
-					resultCount: result.results.length,
+					resultCount: result!.results.length,
 					dateRange,
 				} as SearchDetails,
 			};
@@ -382,39 +415,41 @@ export default function (pi: ExtensionAPI) {
 		},
 
 		renderResult(result, { expanded, isPartial }, theme) {
-			if (isPartial) return new Text(theme.fg("warning", "searching…"), 0, 0);
+			if (isPartial) return new Text(theme.fg("warning", "searching\u2026"), 0, 0);
 
 			const details = result.details as SearchDetails | undefined;
 			if (!details) {
-				const content = result.content[0];
+				const c = result.content[0];
 				return new Text(
-					content?.type === "text" ? content.text : theme.fg("dim", "no content"),
+					c?.type === "text" ? c.text : theme.fg("dim", "no content"),
 					0, 0,
 				);
 			}
 
 			if (result.isError) {
-				const content = result.content[0];
+				const c = result.content[0];
 				return new Text(
-					theme.fg("error", content?.type === "text" ? content.text : "search failed"),
+					theme.fg("error", c?.type === "text" ? c.text : "search failed"),
 					0, 0,
 				);
 			}
 
-			let text = theme.fg("success", `${details.resultCount} results`);
+			let text: string;
+			if (details.resultCount === -1) {
+				// exa returns pre-formatted content, no count
+				text = theme.fg("success", "results");
+			} else {
+				text = theme.fg("success", `${details.resultCount} results`);
+			}
 			text += theme.fg("dim", ` via ${details.engine}`);
 			if (details.dateRange) text += theme.fg("dim", ` (past ${details.dateRange})`);
 
 			if (expanded) {
-				const content = result.content[0];
-				if (content?.type === "text") {
-					const lines = content.text.split("\n").slice(0, 40);
-					for (const line of lines) {
-						text += `\n${theme.fg("dim", line)}`;
-					}
-					if (content.text.split("\n").length > 40) {
-						text += `\n${theme.fg("muted", "…")}`;
-					}
+				const c = result.content[0];
+				if (c?.type === "text") {
+					const lines = c.text.split("\n").slice(0, 40);
+					for (const line of lines) text += `\n${theme.fg("dim", line)}`;
+					if (c.text.split("\n").length > 40) text += `\n${theme.fg("muted", "\u2026")}`;
 				}
 			}
 
