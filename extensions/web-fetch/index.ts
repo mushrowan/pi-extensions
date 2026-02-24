@@ -259,9 +259,15 @@ export default function (pi: ExtensionAPI) {
 			}
 
 			if (!response.ok) {
-				const body = new TextDecoder().decode(buf);
+				const raw = new TextDecoder().decode(buf);
+				const isHtml = contentType.includes("text/html") || contentType.includes("xhtml");
+				const errBody = isHtml ? stripHtml(raw) : raw;
+				const { content: truncated } = truncateHead(errBody, {
+					maxLines: DEFAULT_MAX_LINES,
+					maxBytes: DEFAULT_MAX_BYTES,
+				});
 				return {
-					content: [{ type: "text", text: `HTTP ${response.status} ${response.statusText}\n\n${body}` }],
+					content: [{ type: "text", text: `HTTP ${response.status} ${response.statusText}\n\n${truncated}` }],
 					details,
 					isError: true,
 				};
